@@ -13,6 +13,7 @@ from buttress.contracts.protected import ProtectedContract
 from buttress.contracts.public_interface import PublicInterfaceContract
 from buttress.contracts.registry import ContractRegistry
 from buttress.domain.exceptions import UnknownContractTypeError
+from buttress.domain.finding import Severity
 from buttress.domain.graph import DependencyGraph
 from buttress.domain.import_statement import ImportKind, ImportStatement
 from buttress.domain.module import SourceLocation
@@ -581,6 +582,48 @@ class TestPublicInterfaceContract:
 
 
 class TestContractRegistry:
+    @pytest.mark.parametrize("kind", ["public_interface", "module_policy"])
+    def test_registry_ignore_imports(self, kind: str) -> None:
+        config: dict[str, object] = {"name": "Boundary", "type": kind}
+        if kind == "public_interface":
+            config.update(module_path="pkg.api", public_interface=["public"])
+        else:
+            config["policies"] = [
+                {"path": "pkg.client", "cannot_depend_on": ["pkg.api"]},
+                {"path": "pkg.api", "visibility": ["pkg.trusted"]},
+            ]
+
+        loc = SourceLocation(Path("client.py"), 1, 0)
+        edge = ImportStatement("pkg.client", "pkg.api", loc, ImportKind.FROM, "secret")
+        graph = DependencyGraph.from_import_statements([edge])
+        registry = ContractRegistry()
+        rules = ["pkg.client -> pkg.api", "pkg.* -> pkg.api"]
+        contract = registry.create_contract({**config, "ignore_imports": rules})
+        result = contract.evaluate(graph)
+        assert result.passed
+        assert result.findings == ()
+        assert not registry.create_contract(config).evaluate(graph).passed
+
+        other = ImportStatement("other", "pkg.api", loc, ImportKind.FROM, "secret")
+        mixed = contract.evaluate(DependencyGraph.from_import_statements([edge, other]))
+        assert [f.import_chain for f in mixed.findings] == [("other", "pkg.api")]
+
+        # The previous evaluation must not hide stale rules on a different graph.
+        empty = DependencyGraph.from_import_statements([])
+        stale = contract.evaluate(empty)
+        assert stale.passed
+        assert [f.id for f in stale.findings] == [f"unmatched_ignore_{r}" for r in rules]
+        assert all(f.severity == Severity.WARNING for f in stale.findings)
+
+        strict = registry.create_contract({
+            **config,
+            "ignore_imports": ["pkg.client -> pkg.other"],
+            "unmatched_ignore_severity": "error",
+        })
+        result = strict.evaluate(empty)
+        assert not result.passed
+        assert [f.severity for f in result.findings] == [Severity.ERROR]
+
     def test_registry_factory(self) -> None:
         registry = ContractRegistry()
         contract = registry.create_contract(

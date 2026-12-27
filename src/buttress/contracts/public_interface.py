@@ -8,6 +8,11 @@ from __future__ import annotations
 import time
 from typing import Any, Optional, Sequence
 
+from buttress.contracts.base import (
+    IgnoreRule,
+    create_unmatched_ignore_findings,
+    filter_ignored_edges,
+)
 from buttress.domain.contract import BaseContract, ContractResult
 from buttress.domain.finding import Finding, Severity, compute_finding_fingerprint
 from buttress.domain.graph import DependencyGraph
@@ -23,6 +28,8 @@ class PublicInterfaceContract(BaseContract):
         module_path: str,
         public_interface: Sequence[str],
         exclusive: bool = True,
+        ignore_imports: Optional[Sequence[str]] = None,
+        unmatched_ignore_severity: Severity = Severity.WARNING,
         severity: Severity = Severity.ERROR,
         guidance: Optional[str] = None,
         rationale: Optional[str] = None,
@@ -36,6 +43,8 @@ class PublicInterfaceContract(BaseContract):
             rationale=rationale,
             team_owner=team_owner,
         )
+        self.ignore_imports = tuple(ignore_imports or ())
+        self.unmatched_ignore_severity = unmatched_ignore_severity
         self.module_path = module_path.strip().strip(".")
         self.public_interface = set(public_interface)
         self.exclusive = exclusive
@@ -44,6 +53,8 @@ class PublicInterfaceContract(BaseContract):
         """Validate that external modules only access declared public interface symbols."""
         start_time = time.time()
         findings: list[Finding] = []
+        ignore_rules = [IgnoreRule(rule) for rule in self.ignore_imports]
+        graph = filter_ignored_edges(graph, ignore_rules)
 
         # Find all modules belonging to this interface package
         internal_nodes = {
@@ -115,6 +126,11 @@ class PublicInterfaceContract(BaseContract):
                             )
                         )
 
+        findings.extend(
+            create_unmatched_ignore_findings(
+                ignore_rules, self.name, self.contract_type, severity=self.unmatched_ignore_severity
+            )
+        )
         elapsed = time.time() - start_time
         has_error = any(f.severity == Severity.ERROR for f in findings)
 

@@ -26,6 +26,8 @@ _IGNORE_IMPORT_CONTRACT_TYPES = frozenset({
     ContractType.LAYERS.value,
     ContractType.INDEPENDENCE.value,
     ContractType.ACYCLIC_SIBLINGS.value,
+    ContractType.MODULE_POLICY.value,
+    ContractType.PUBLIC_INTERFACE.value,
     ContractType.CUSTOM.value,
     ContractType.DECLARATIVE.value,
 })

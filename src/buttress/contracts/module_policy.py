@@ -9,6 +9,11 @@ from __future__ import annotations
 import time
 from typing import Any, Optional, Sequence
 
+from buttress.contracts.base import (
+    IgnoreRule,
+    create_unmatched_ignore_findings,
+    filter_ignored_edges,
+)
 from buttress.domain.contract import BaseContract, ContractResult
 from buttress.domain.finding import Finding, Severity, compute_finding_fingerprint
 from buttress.domain.graph import DependencyGraph
@@ -23,6 +28,8 @@ class ModulePolicyContract(BaseContract):
         name: str = "TachModulePolicies",
         *,
         policies: Sequence[ModulePolicy | dict[str, Any]],
+        ignore_imports: Optional[Sequence[str]] = None,
+        unmatched_ignore_severity: Severity = Severity.WARNING,
         severity: Severity = Severity.ERROR,
         guidance: Optional[str] = None,
         rationale: Optional[str] = None,
@@ -36,6 +43,8 @@ class ModulePolicyContract(BaseContract):
             rationale=rationale,
             team_owner=team_owner,
         )
+        self.ignore_imports = tuple(ignore_imports or ())
+        self.unmatched_ignore_severity = unmatched_ignore_severity
         parsed_policies: list[ModulePolicy] = []
         for p in policies:
             if isinstance(p, ModulePolicy):
@@ -78,10 +87,17 @@ class ModulePolicyContract(BaseContract):
         """Evaluate modular boundary rules against the dependency graph."""
         start_time = time.time()
         findings: list[Finding] = []
+        ignore_rules = [IgnoreRule(rule) for rule in self.ignore_imports]
+        graph = filter_ignored_edges(graph, ignore_rules)
 
         self._evaluate_source_policies(graph, findings)
         self._evaluate_target_policies(graph, findings)
 
+        findings.extend(
+            create_unmatched_ignore_findings(
+                ignore_rules, self.name, self.contract_type, severity=self.unmatched_ignore_severity
+            )
+        )
         elapsed = time.time() - start_time
         has_error = any(f.severity == Severity.ERROR for f in findings)
 

@@ -404,6 +404,8 @@ class TestAdvancedLayersContractPersistence:
             "layers",
             "independence",
             "acyclic_siblings",
+            "module_policy",
+            "public_interface",
             "custom",
             "declarative",
         ):
@@ -412,25 +414,39 @@ class TestAdvancedLayersContractPersistence:
             assert "ignore_imports" in meta.optional_fields
             assert "unmatched_ignore_severity" in meta.optional_fields
 
-    def test_ignore_fields_not_rejected_on_non_ignore_contract_types(
-        self, temp_project: Project
-    ) -> None:
+    @pytest.mark.parametrize("kind", ["public_interface", "module_policy"])
+    @pytest.mark.parametrize("field", ["ignore_imports", "unmatched_ignore_severity"])
+    def test_invalid_ignore_fields_rejected(self, kind: str, field: str) -> None:
         from buttress.configuration.models import ButtressConfig
         from buttress.configuration.validator import validate_configuration_semantics
+        from buttress.domain.exceptions import ConflictingConfigurationError
 
+        contract: dict[str, object] = {"name": "Boundary", "type": kind}
+        if kind == "public_interface":
+            contract.update(module_path="app.api", public_interface=["Foo"])
+        contract[field] = ["custom syntax"] if field == "ignore_imports" else "custom_level"
+        with pytest.raises(ConflictingConfigurationError, match=field):
+            validate_configuration_semantics(ButtressConfig(contracts=[contract]))
+
+    def test_ignore_fields_not_rejected_on_plugin_contract_types(self) -> None:
+        from buttress.configuration.models import ButtressConfig
+        from buttress.configuration.validator import validate_configuration_semantics
+        from buttress.contracts.public_interface import PublicInterfaceContract
+        from buttress.contracts.registry import ContractRegistry
+
+        registry = ContractRegistry()
+        registry.register("plugin_rule", PublicInterfaceContract)
         cfg = ButtressConfig(
             contracts=[
                 {
-                    "name": "PublicIface",
-                    "type": "public_interface",
-                    "module_path": "app.api",
-                    "public_interface": ["Foo"],
+                    "name": "Plugin",
+                    "type": "plugin_rule",
                     "ignore_imports": ["custom syntax"],
                     "unmatched_ignore_severity": "custom_level",
                 }
             ]
         )
-        validate_configuration_semantics(cfg)
+        validate_configuration_semantics(cfg, registry=registry)
 
     def test_pyproject_toml_round_trip_and_real_evaluation(self, tmp_path: Path) -> None:
         files = {

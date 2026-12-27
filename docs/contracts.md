@@ -85,7 +85,7 @@ Notes on advanced `layers` options:
 - `optional_layers`: Layers allowed to be absent in one or more containers.
 - `exhaustive_ignores`: Exact module names, container-relative names, package prefixes, or glob patterns (`*`) exempted from exhaustive layer checks.
 - `dimensions`: Multi-dimensional layer planes, either as a mapping of dimension names to layer lists (or per-dimension option tables modeled by `DimensionOptionsConfig`) or as a list of `DimensionConfig` tables with explicit non-empty `name`, `layers`, and optional `containers`, `optional_layers`, `exhaustive`, `exhaustive_ignores`, and `closed`. A `dimensions`-only contract does not need top-level `layers`. Sibling layers that share a tier are nested lists, for example `layers = ["web", ["services", "workers"], "domain"]`.
-- Backend semantic validation (`src/buttress/configuration/validator.py`) requires explicit non-empty `name` strings on list-form dimensions, normalizes whitespace before duplicate checks across layers, string lists, and dimension names, and scopes `ignore_imports` / `unmatched_ignore_severity` validation to contract types that support them (`forbidden`, `protected`, `layers`, `independence`, `acyclic_siblings`, `custom`, `declarative`).
+- Backend semantic validation (`src/buttress/configuration/validator.py`) requires explicit non-empty `name` strings on list-form dimensions, normalizes whitespace before duplicate checks across layers, string lists, and dimension names, and scopes `ignore_imports` / `unmatched_ignore_severity` validation to contract types that support them (`forbidden`, `protected`, `layers`, `independence`, `acyclic_siblings`, `module_policy`, `public_interface`, `custom`, `declarative`).
 - The Web UI Contract Builder edits all of these under **Advanced / Multi-Dimensional**, preserves the existing mapping or list form of `dimensions`, omits cleared optional fields instead of writing empty arrays, keeps shared `ignore_imports` and `unmatched_ignore_severity` values when switching between supported contract types while dropping incompatible fields from the previous type, removes renamed/deleted layers from optional-layer selections immediately (while displaying manually written stale entries as `(not in layers)` and blocking save until resolved), ignores blank separator lines in multiline inputs, labels its save button dynamically for the active configuration file (`Save to buttress.toml`, `Save to pyproject.toml`, etc.), and validates dimension names, layer counts, duplicates, and blank entries before saving.
 - In the **Violations** table, findings without an import chain or source location (such as unmatched-ignore `hint` findings) display their diagnostic message in the **Violation Path** column and `Config rule` (or `No source location`) in the **Location** column without fabricating file paths, line numbers, or import chains.
 
@@ -126,6 +126,8 @@ recursive = true
 
 Evaluates fine-grained, per-module dependency policies (`depends_on`, `cannot_depend_on`, `visibility`, `interface`, `strict`, `domain`, and `deprecated_dependencies`). Can be authored cleanly via top-level `[[modules]]` tables or consolidated inside a `module_policy` contract.
 
+On a `module_policy` contract, `ignore_imports` exempts matching imports from both source and target checks. For both `module_policy` and `public_interface`, every rule matching the same import counts as used. Rules that match no imports are reported at `unmatched_ignore_severity` (default `warning`).
+
 ```toml
 [[modules]]
 path = "ecommerce.models"
@@ -148,7 +150,7 @@ Use `buttress sync` to keep `[[modules]]` `depends_on` arrays synchronized with 
 Restricts external callers of a module or package to explicitly exported public symbols (`__all__` or `public_interface`), preventing fragile deep imports into private helpers.
 
 - **Required fields:** `module_path` (string), `public_interface` (list of exported symbol names)
-- **Optional fields:** `exclusive` (bool — when `true`, also rejects symbol-less direct module imports `import module_path.sub` outside the package root), `ignore_imports`, `severity`
+- **Optional fields:** `exclusive` (bool — when `true`, also rejects symbol-less direct module imports `import module_path.sub` outside the package root), `ignore_imports`, `unmatched_ignore_severity`, `severity`
 
 ```toml
 [[contracts]]

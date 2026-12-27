@@ -142,14 +142,14 @@ class ContractRegistry:
                 ModulePolicyContract,
                 "Enforces explicit module boundaries, depends_on allowlists, cannot_depend_on, and visibility.",
                 (),
-                ("policies", "ignore_imports"),
+                ("policies", "ignore_imports", "unmatched_ignore_severity"),
             ),
             (
                 "public_interface",
                 PublicInterfaceContract,
                 "Restricts cross-module imports to symbols explicitly exported in __all__ or declared interfaces.",
                 ("module_path", "public_interface"),
-                ("exclusive", "ignore_imports"),
+                ("exclusive", "ignore_imports", "unmatched_ignore_severity"),
             ),
         ]
 
@@ -443,6 +443,8 @@ class ContractRegistry:
                 module_path=config_dict["module_path"],
                 public_interface=config_dict["public_interface"],
                 exclusive=config_dict.get("exclusive", True),
+                ignore_imports=ignore_imports,
+                unmatched_ignore_severity=unmatched_ignore_severity,
                 severity=severity,
                 guidance=guidance,
                 rationale=rationale,
@@ -452,6 +454,8 @@ class ContractRegistry:
             return ModulePolicyContract(
                 name=name,
                 policies=config_dict.get("policies", []),
+                ignore_imports=ignore_imports,
+                unmatched_ignore_severity=unmatched_ignore_severity,
                 severity=severity,
                 guidance=guidance,
                 rationale=rationale,
