@@ -565,8 +565,9 @@ class TestBrowserAuditAndInteractionMatrix:
         if apply_btn.is_enabled():
             apply_btn.click()
             page.wait_for_selector("#confirm-modal-accept", state="visible")
-            page.click("#confirm-modal-accept")
-            page.wait_for_timeout(500)
+            with page.expect_response("**/api/v1/remediations/apply") as apply_response:
+                page.click("#confirm-modal-accept")
+            assert apply_response.value.ok, apply_response.value.text()
 
             # File on disk should reflect applied remediation
             modified_content = domain_file.read_text(encoding="utf-8")
@@ -577,8 +578,9 @@ class TestBrowserAuditAndInteractionMatrix:
             page.wait_for_selector(".btn-undo-tx", state="visible")
             page.locator(".btn-undo-tx").first.click()
             page.wait_for_selector("#confirm-modal-accept", state="visible")
-            page.click("#confirm-modal-accept")
-            page.wait_for_timeout(500)
+            with page.expect_response("**/api/v1/remediations/undo") as undo_response:
+                page.click("#confirm-modal-accept")
+            assert undo_response.value.ok, undo_response.value.text()
 
             restored_content = domain_file.read_text(encoding="utf-8")
             assert restored_content == original_content
