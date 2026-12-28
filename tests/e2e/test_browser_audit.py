@@ -1202,3 +1202,55 @@ unmatched_ignore_severity = "info"
         finally:
             py_ctx.close()
             py_server.stop()
+
+    def test_architecture_wheel_after_repeated_filters(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        """One wheel event must update the graph exactly once after controller recreation."""
+        _, url, _ = audit_project
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        try:
+            page = context.new_page()
+            page.goto(f"{url}#architecture", wait_until="networkidle")
+            page.wait_for_selector("#main-graph-svg .node-group", state="visible")
+
+            for _ in range(3):
+                page.fill("#arch-search-input", "ecommerce.models")
+                page.fill("#arch-search-input", "")
+                page.select_option("#pkg-filter-select", "ecommerce")
+                page.select_option("#pkg-filter-select", "all")
+                page.click("#btn-toggle-edges")
+                page.click("#btn-toggle-cycles")
+                page.click("#btn-toggle-cycles")
+                page.select_option("#arch-group-by", "stability")
+                page.select_option("#arch-group-by", "auto")
+
+            layer = page.locator("#graph-viewport-layer")
+            result = layer.evaluate(
+                """layer => {
+                    const scale = () => {
+                        const transforms = layer.transform.baseVal;
+                        return transforms.getItem(transforms.numberOfItems - 1).matrix.a;
+                    };
+                    const before = scale();
+                    // Stale controllers can overwrite the same transform, leaving the
+                    // final scale looking correct. Count every write, not just the result.
+                    const observer = new MutationObserver(() => {});
+                    observer.observe(layer, {
+                        attributes: true, attributeFilter: ["transform"]
+                    });
+                    const event = new WheelEvent("wheel", {
+                        deltaY: -100, bubbles: true, cancelable: true
+                    });
+                    layer.closest("#graph-canvas-wrap").dispatchEvent(event);
+                    const writes = observer.takeRecords().length;
+                    observer.disconnect();
+                    return { before, after: scale(), writes, prevented: event.defaultPrevented };
+                }"""
+            )
+
+            assert result["prevented"], "Wheel event should prevent native scrolling"
+            assert result["writes"] == 1, f"Expected one transform update, got {result['writes']}"
+            assert result["after"] == pytest.approx(result["before"] * 1.12, abs=0.002)
+        finally:
+            context.close()

@@ -18,6 +18,7 @@ export class GraphCanvasController {
     this.startY = 0;
     this.selectedId = null;
     this.tooltip = null;
+    this._abortController = new AbortController();
 
     this._createTooltip();
     this._bindEvents();
@@ -101,6 +102,7 @@ export class GraphCanvasController {
   }
 
   _bindEvents() {
+    const { signal } = this._abortController;
     this.wrapEl.addEventListener("pointerdown", (e) => {
       if (e.target.closest(".node-group") || e.target.closest(".graph-controls-float")) return;
       this.isPanning = true;
@@ -108,7 +110,7 @@ export class GraphCanvasController {
       this.startX = e.clientX - this.tx;
       this.startY = e.clientY - this.ty;
       this.wrapEl.classList.add("is-panning");
-    });
+    }, { signal });
 
     this._onPointerMove = (e) => {
       if (!this.isPanning) return;
@@ -121,8 +123,8 @@ export class GraphCanvasController {
       this.isPanning = false;
       this.wrapEl.classList.remove("is-panning");
     };
-    window.addEventListener("pointermove", this._onPointerMove);
-    window.addEventListener("pointerup", this._onPointerUp);
+    window.addEventListener("pointermove", this._onPointerMove, { signal });
+    window.addEventListener("pointerup", this._onPointerUp, { signal });
 
     this.wrapEl.addEventListener(
       "wheel",
@@ -131,7 +133,7 @@ export class GraphCanvasController {
         const factor = e.deltaY < 0 ? 1.12 : 0.89;
         this.zoomBy(factor);
       },
-      { passive: false }
+      { passive: false, signal }
     );
 
     this.svgEl.querySelectorAll(".node-group").forEach((nodeEl) => {
@@ -142,7 +144,7 @@ export class GraphCanvasController {
         e.stopPropagation();
         this.highlightNeighborhood(modId, true);
         if (this.onSelectNode) this.onSelectNode(modId);
-      });
+      }, { signal });
 
       nodeEl.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -150,7 +152,7 @@ export class GraphCanvasController {
           this.highlightNeighborhood(modId, true);
           if (this.onSelectNode) this.onSelectNode(modId);
         }
-      });
+      }, { signal });
 
       nodeEl.addEventListener("mouseenter", (e) => {
         if (!this.selectedId) {
@@ -165,25 +167,29 @@ export class GraphCanvasController {
         this.tooltip.hidden = false;
         this.tooltip.style.left = `${Math.min(rect.width - 240, Math.max(10, e.clientX - rect.left + 12))}px`;
         this.tooltip.style.top = `${Math.max(10, e.clientY - rect.top - 42)}px`;
-      });
+      }, { signal });
 
       nodeEl.addEventListener("mouseleave", () => {
         if (this.tooltip) this.tooltip.hidden = true;
         if (!this.selectedId) {
           this.highlightNeighborhood(null, false);
         }
-      });
+      }, { signal });
     });
 
     this.svgEl.addEventListener("click", () => {
       if (!this.dragMoved) {
         this.highlightNeighborhood(null, true);
       }
-    });
+    }, { signal });
   }
 
   destroy() {
-    if (this._onPointerMove) window.removeEventListener("pointermove", this._onPointerMove);
-    if (this._onPointerUp) window.removeEventListener("pointerup", this._onPointerUp);
+    if (this._abortController.signal.aborted) return;
+    this._abortController.abort();
+    this.isPanning = false;
+    this.wrapEl.classList.remove("is-panning");
+    this.tooltip?.remove();
+    this.tooltip = null;
   }
 }

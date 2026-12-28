@@ -197,10 +197,9 @@ export async function renderArchitecture(container, { isStale, onCleanup }) {
 
     summaryEl.textContent = `${filteredNodes.length} modules · ${layout.clusters.length} containers · ${filteredEdges.length} edges · ${(rawGraph.cycles || []).length} cycles`;
 
+    controller?.destroy();
     renderGraphSvg(svgEl, layout, { selectedId, interactive: true, focusEdgesOnly });
-    if (controller) controller.destroy();
     controller = new GraphCanvasController(canvasWrap, svgEl, layout, { onSelectNode: selectNode });
-    onCleanup?.(() => controller?.destroy());
     if (selectedId && allowedIds.has(selectedId)) {
       controller.highlightNeighborhood(selectedId, true);
     }
@@ -236,6 +235,11 @@ export async function renderArchitecture(container, { isStale, onCleanup }) {
   document.getElementById("btn-zoom-in").addEventListener("click", () => controller?.zoomBy(1.2));
   document.getElementById("btn-zoom-out").addEventListener("click", () => controller?.zoomBy(0.82));
   document.getElementById("btn-fit-view").addEventListener("click", () => controller?.fitToView());
+
+  onCleanup?.(() => {
+    controller?.destroy();
+    controller = null;
+  });
 
   applyFilterAndRender();
   if (selectedId && nodes.some((n) => n.id === selectedId)) {
