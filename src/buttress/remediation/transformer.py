@@ -307,43 +307,38 @@ class SemanticImportTransformer:
                 blocked_reason="Line number out of bounds.",
             )
 
-        # Match validation
+        # Only a module or a dotted descendant can match, never an interior segment.
         matching_alias: Optional[ast.alias] = None
-        is_matching = False
-
+        parent_import = False
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == old_module or alias.name.startswith(old_module + "."):
-                    matching_alias = alias
-                    is_matching = True
-                    break
-                elif symbol and (alias.asname == symbol or alias.name == symbol):
-                    matching_alias = alias
-                    is_matching = True
-                    break
-                elif old_module in alias.name.split("."):
-                    matching_alias = alias
-                    is_matching = True
-                    break
-
-        elif isinstance(node, ast.ImportFrom):
-            node_mod = ("." * (node.level or 0)) + (node.module or "")
-            if (
-                node_mod == old_module
-                or node_mod.startswith(old_module + ".")
-                or (node.module and old_module in node.module.split("."))
-            ):
-                is_matching = True
+            matching_alias = next((
+                a for a in node.names
+                if a.name == old_module or a.name.startswith(old_module + ".")
+            ), None)
+            is_matching = matching_alias is not None
+            matched_module = matching_alias.name if matching_alias else ""
+        else:
+            node_mod = "." * node.level + (node.module or "")
+            matched_module = node_mod
+            if node_mod == old_module or node_mod.startswith(old_module + "."):
                 if symbol:
-                    matching_alias = next((a for a in node.names if a.name == symbol or a.asname == symbol), None)
-                else:
-                    matching_alias = node.names[0] if len(node.names) == 1 else None
+                    matching_alias = next((
+                        a for a in node.names if symbol in (a.name, a.asname)
+                    ), None)
+                elif len(node.names) == 1:
+                    matching_alias = node.names[0]
+                is_matching = not symbol or matching_alias is not None
             else:
-                leaf = old_module.split(".")[-1]
-                target_sym = symbol or leaf
-                matching_alias = next((a for a in node.names if a.name == target_sym or a.asname == target_sym), None)
-                if matching_alias:
-                    is_matching = True
+                # In "from app import legacy", the full module is app.legacy.
+                prefix = node_mod + ("." if node.module else "")
+                matching_alias = next((
+                    a for a in node.names if prefix + a.name == old_module
+                ), None)
+                is_matching = matching_alias is not None and (
+                    not symbol or symbol in (matching_alias.name, matching_alias.asname)
+                )
+                matched_module = old_module
+                parent_import = not new_symbol
 
         if not is_matching:
             if strict_match:
@@ -370,11 +365,13 @@ class SemanticImportTransformer:
 
         has_wildcard, has_dynamic, dyn_warnings = cls.detect_dynamic_constructs(tree)
 
+        eff_new_module = new_module + matched_module[len(old_module):]
+
         # Static target verification
         valid_target, verify_err = cls.verify_replacement(
             project_root=project_root,
-            new_module=new_module,
-            symbol=new_symbol or symbol,
+            new_module=eff_new_module,
+            symbol=None if parent_import else new_symbol or symbol,
             relative_to=Path(file_path).parent if project_root and file_path else None,
             strict_exists=strict_verify,
         )
@@ -405,85 +402,55 @@ class SemanticImportTransformer:
         references_rewritten = 0
         ref_edits: list[FileEdit] = []
 
+        path_changed = False
+        remaining = [a for a in node.names if a != matching_alias] if matching_alias else []
+        retained = ""
+        if remaining:
+            parts = ", ".join(f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining)
+            original_prefix = f"from {node_mod} " if isinstance(node, ast.ImportFrom) else ""
+            retained = f"{indent}{original_prefix}import {parts}{trailing_comment}\n"
+            trailing_comment = ""
+
         if isinstance(node, ast.ImportFrom):
-            node_mod = ("." * (node.level or 0)) + (node.module or "")
-            eff_new_module = (
-                new_module + node_mod[len(old_module):]
-                if node_mod.startswith(old_module + ".") and not new_module.endswith(node_mod[len(old_module):])
-                else new_module
-            )
-            # Subcase 1: multi-symbol ImportFrom where only one symbol is restricted
-            if len(node.names) > 1 and matching_alias is not None:
-                remaining_aliases = [a for a in node.names if a != matching_alias]
-                retained_parts = [f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining_aliases]
-                stmt_retained = f"{indent}from {node_mod} import {', '.join(retained_parts)}{trailing_comment}"
-
-                sym_out = new_symbol or (symbol if symbol else matching_alias.name)
-                as_out = f" as {matching_alias.asname}" if matching_alias.asname else ""
-                stmt_redirected = f"{indent}from {eff_new_module} import {sym_out}{as_out}"
-
-                new_stmt = f"{stmt_retained}\n{stmt_redirected}"
-                bound_name_changed = False
+            if parent_import and matching_alias:
+                local_name = matching_alias.asname or matching_alias.name
+                if eff_new_module.startswith("."):
+                    parent, _, leaf = eff_new_module.rpartition(".")
+                    if not parent.strip("."):
+                        parent += "."
+                    redirected = f"from {parent} import {leaf} as {local_name}"
+                else:
+                    redirected = f"import {eff_new_module} as {local_name}"
             else:
-                # Subcase 2: Single symbol or all symbols in ImportFrom
+                selected = [matching_alias] if matching_alias else node.names
                 sym_parts = []
-                for a in node.names:
-                    s_name = new_symbol if (new_symbol and a == matching_alias) else a.name
-                    as_name = f" as {a.asname}" if a.asname else ""
-                    sym_parts.append(f"{s_name}{as_name}")
-                new_stmt = f"{indent}from {eff_new_module} import {', '.join(sym_parts)}{trailing_comment}"
-                bound_name_changed = False
-
-        elif isinstance(node, ast.Import):
-            # Check if multiple modules imported in one statement: import a, b
-            if len(node.names) > 1 and matching_alias is not None:
-                eff_new_module = (
-                    new_module + matching_alias.name[len(old_module):]
-                    if matching_alias.name.startswith(old_module + ".") and not new_module.endswith(matching_alias.name[len(old_module):])
-                    else new_module
-                )
-                remaining_aliases = [a for a in node.names if a != matching_alias]
-                retained_parts = [f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining_aliases]
-                stmt_retained = f"{indent}import {', '.join(retained_parts)}{trailing_comment}"
-
-                if symbol:
-                    target_as = matching_alias.asname or matching_alias.name.split(".")[-1]
-                    stmt_redirected = f"{indent}from {eff_new_module} import {symbol} as {target_as}"
-                    bound_name_changed = False
-                elif matching_alias.asname:
-                    stmt_redirected = f"{indent}import {eff_new_module} as {matching_alias.asname}"
-                    bound_name_changed = False
-                else:
-                    stmt_redirected = f"{indent}import {eff_new_module}"
-                    bound_name_changed = True
-                matched_old_name = matching_alias.name
-                new_stmt = f"{stmt_retained}\n{stmt_redirected}"
+                for a in selected:
+                    name = new_symbol if new_symbol and a == matching_alias else a.name
+                    if not a.asname and name != a.name:
+                        bound_name_changed = True
+                    sym_parts.append(f"{name} as {a.asname}" if a.asname else name)
+                redirected = f"from {eff_new_module} import {', '.join(sym_parts)}"
+            new_stmt = f"{retained}{indent}{redirected}{trailing_comment}"
+        else:
+            assert matching_alias is not None
+            alias = matching_alias
+            # An unaliased dotted import binds the root, even when the leaf is redirected.
+            prior_binding = alias.asname or alias.name.split(".")[0]
+            if symbol:
+                replacement_ref = alias.asname or alias.name.split(".")[-1]
+                redirected = f"from {eff_new_module} import {new_symbol or symbol} as {replacement_ref}"
             else:
-                alias = matching_alias or node.names[0]
-                eff_new_module = (
-                    new_module + alias.name[len(old_module):]
-                    if alias.name.startswith(old_module + ".") and not new_module.endswith(alias.name[len(old_module):])
-                    else new_module
-                )
-                matched_old_name = alias.name
-                if symbol:
-                    target_as = alias.asname or alias.name.split(".")[-1]
-                    new_stmt = f"{indent}from {eff_new_module} import {symbol} as {target_as}{trailing_comment}"
-                    bound_name_changed = False
-                elif alias.asname:
-                    # Aliased import: import old as alias -> import new as alias
-                    new_stmt = f"{indent}import {eff_new_module} as {alias.asname}{trailing_comment}"
-                    bound_name_changed = False
-                else:
-                    # Unaliased import: import old -> import new
-                    new_stmt = f"{indent}import {eff_new_module}{trailing_comment}"
-                    bound_name_changed = True
-
-            # If unaliased import changed the bound name, rewrite downstream references in AST
-            if bound_name_changed and rewrite_references:
+                replacement_ref = alias.asname or eff_new_module
+                redirected = f"import {eff_new_module}"
+                if alias.asname:
+                    redirected += f" as {alias.asname}"
+            new_stmt = f"{retained}{indent}{redirected}{trailing_comment}"
+            bound_name_changed = prior_binding != replacement_ref.split(".")[0]
+            path_changed = not alias.asname and alias.name != replacement_ref
+            if path_changed and rewrite_references:
                 ref_spans = cls.find_attribute_chains(
                     tree,
-                    matched_old_name,
+                    alias.name,
                     ignore_lines=set(range(start_line, end_line + 1)),
                     source_lines=lines,
                 )
@@ -506,7 +473,7 @@ class SemanticImportTransformer:
                             start_col=r_col_s,
                             end_line=r_line_e,
                             end_col=r_col_e,
-                            replacement=eff_new_module,
+                            replacement=replacement_ref,
                             original_text=orig_ref,
                         )
                     )
@@ -515,7 +482,7 @@ class SemanticImportTransformer:
         # Safety classification
         if has_wildcard or has_dynamic:
             safety = SafetyClassification.REQUIRES_ATTENTION
-        elif bound_name_changed:
+        elif bound_name_changed or path_changed:
             safety = SafetyClassification.POTENTIAL_BEHAVIORAL_CHANGE
         else:
             safety = SafetyClassification.SAFE
@@ -553,7 +520,7 @@ class SemanticImportTransformer:
         explanation = f"Rewrote import of '{old_module}' to '{new_module}'."
         if references_rewritten > 0:
             explanation += f" Updated {references_rewritten} downstream reference(s)."
-        elif bound_name_changed:
+        elif bound_name_changed or path_changed:
             explanation += " (0 downstream references found; potential module import side-effects)."
 
         return ImportTransformationResult(

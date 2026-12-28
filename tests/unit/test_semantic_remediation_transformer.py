@@ -35,8 +35,65 @@ from buttress.remediation.transformer import (
 class TestSemanticImportTransformer:
     """Tests covering AST and binding preservation in SemanticImportTransformer."""
 
+    @pytest.mark.parametrize("source, old_module", [
+        ("from app.legacy.crypto import encrypt", "legacy"),
+        ("import app.legacy.crypto", "legacy"),
+        ("from other import legacy", "app.legacy"),
+        ("from app import good as legacy", "app.legacy"),
+    ])
+    def test_unrelated_import_is_not_redirected(self, source: str, old_module: str) -> None:
+        result = SemanticImportTransformer.transform("a.py", source, 1, old_module, "modern")
+        assert result.fixability == FixabilityStatus.BLOCKED
+        assert result.modified_source == source
+        assert result.edits == []
+
+    @pytest.mark.parametrize("source, expected", [
+        ("from app import legacy", "import app.public as legacy"),
+        ("from app import legacy as old", "import app.public as old"),
+        ("from app import legacy, good", "from app import good\nimport app.public as legacy"),
+        ("from app.legacy.crypto import encrypt", "from app.public.crypto import encrypt"),
+    ])
+    def test_module_redirect_preserves_path_and_aliases(self, source: str, expected: str) -> None:
+        result = SemanticImportTransformer.transform("a.py", source, 1, "app.legacy", "app.public")
+        assert result.modified_source == expected
+        assert result.bound_name_changed is False
+
+    @pytest.mark.parametrize("extra", ["", ", sys"])
+    def test_dotted_import_to_symbol_uses_actual_binding(self, extra: str) -> None:
+        source = f"import pkg.bad{extra}\npkg.bad.run()\n"
+        result = SemanticImportTransformer.transform(
+            "a.py", source, 1, "pkg.bad", "pkg.public", symbol="Helper"
+        )
+        retained = "import sys\n" if extra else ""
+        assert result.modified_source == retained + "from pkg.public import Helper as bad\nbad.run()\n"
+        assert result.bound_name_changed is True
+        assert result.references_rewritten == 1
+        assert result.safety == SafetyClassification.POTENTIAL_BEHAVIORAL_CHANGE
+
+    def test_aliased_symbol_redirect_keeps_local_binding(self) -> None:
+        result = SemanticImportTransformer.transform(
+            "a.py", "import pkg.bad as client", 1, "pkg.bad", "pkg.public", symbol="Helper"
+        )
+        assert result.modified_source == "from pkg.public import Helper as client"
+        assert result.bound_name_changed is False
+
+    @pytest.mark.parametrize("alias, changed", [("", True), (" as local", False)])
+    def test_renamed_symbol_compares_local_names(self, alias: str, changed: bool) -> None:
+        result = SemanticImportTransformer.transform(
+            "a.py", f"from pkg.bad import Old{alias}, other", 1,
+            "pkg.bad", "pkg.public", symbol="Old", new_symbol="New",
+        )
+        assert result.modified_source == f"from pkg.bad import other\nfrom pkg.public import New{alias}"
+        assert result.bound_name_changed is changed
+
+    def test_changed_import_root_changes_binding(self) -> None:
+        result = SemanticImportTransformer.transform(
+            "a.py", "import pkg.bad", 1, "pkg.bad", "other.good"
+        )
+        assert result.bound_name_changed is True
+
     def test_unaliased_import_module_rewrites_references_and_marks_potential_behavioral_change(self):
-        """Unaliased import 'import app.legacy.crypto' alters local binding; references must be rewritten."""
+        """Unaliased import 'import app.legacy.crypto' keeps the root binding but needs new references."""
         source = (
             "import app.legacy.crypto\n\n"
             "def run():\n"
@@ -53,7 +110,7 @@ class TestSemanticImportTransformer:
         )
         assert result.fixability == FixabilityStatus.AUTOMATIC
         assert result.safety == SafetyClassification.POTENTIAL_BEHAVIORAL_CHANGE
-        assert result.bound_name_changed is True
+        assert result.bound_name_changed is False  # Both imports bind app.
         assert result.references_rewritten == 2
         assert "import app.security.vault" in result.modified_source
         assert "app.legacy.crypto" not in result.modified_source
@@ -142,7 +199,7 @@ class TestSemanticImportTransformer:
         assert result.fixability == FixabilityStatus.AUTOMATIC
         assert result.safety == SafetyClassification.SAFE
         assert "from app.legacy import other_util" in result.modified_source
-        assert "from app.security.vault import crypto" in result.modified_source
+        assert "import app.security.vault as crypto" in result.modified_source
         assert "other_util.help" in result.modified_source
 
     def test_multi_module_import_splitting(self):
@@ -190,7 +247,7 @@ class TestSemanticImportTransformer:
         assert result.edits[0].end_line == 5
 
     def test_relative_import_transformation(self):
-        """Relative import 'from .legacy import crypto' redirected to relative 'from .security.vault import crypto'."""
+        """Relative import 'from .legacy import crypto' redirected to relative 'from .security import vault as crypto'."""
         source = "from .legacy import crypto\n"
         result = SemanticImportTransformer.transform(
             file_path="test.py",
@@ -201,7 +258,7 @@ class TestSemanticImportTransformer:
             symbol="crypto",
         )
         assert result.fixability == FixabilityStatus.AUTOMATIC
-        assert "from .security.vault import crypto" in result.modified_source
+        assert "from .security import vault as crypto" in result.modified_source
 
     def test_wildcard_import_detection_marks_requires_attention(self):
         """Presence of 'from foo import *' makes symbol resolution ambiguous; classified REQUIRES_ATTENTION."""
@@ -675,7 +732,7 @@ class TestSemanticImportUnicodeOffsets:
         )
 
         assert result.fixability == FixabilityStatus.AUTOMATIC
-        assert result.bound_name_changed is True
+        assert result.bound_name_changed is False  # Both imports bind app.
         assert result.references_rewritten == 1
         assert "import app.security.vault\n" in result.modified_source
         assert 'label = "café 🚀"; result = app.security.vault.encrypt(label)\n' in result.modified_source
