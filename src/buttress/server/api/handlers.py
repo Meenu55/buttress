@@ -30,6 +30,13 @@ from buttress.server.router import (
 )
 
 
+def _json_bool(body: dict[str, Any], key: str) -> bool:
+    value = body.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"'{key}' must be a JSON boolean.")
+    return value
+
+
 def _parse_remediation_scope(raw_scope: Any) -> str:
     """Validate and normalize remediation scope strings."""
     if raw_scope is None:
@@ -450,7 +457,10 @@ def register_api_routes(router: Router, project: Project) -> None:
                     return error_response(f"Invalid JSON request body: {exc}", status_code=400)
                 if not isinstance(body, dict):
                     return error_response("Request body must be a JSON object", status_code=400)
-                apply_baseline = bool(body.get("apply_baseline", False))
+                try:
+                    apply_baseline = _json_bool(body, "apply_baseline")
+                except ValueError as exc:
+                    return error_response(str(exc), status_code=400, code="BAD_REQUEST")
 
             active_violations, suppressed_violations, summary = project.check()
             baselined_count = 0
@@ -820,19 +830,31 @@ def register_api_routes(router: Router, project: Project) -> None:
                     )
             try:
                 scope = _parse_remediation_scope(body.get("scope", "project"))
+                include_stale = _json_bool(body, "include_stale")
+                safe_only = _json_bool(body, "safe_only")
             except ValueError as exc:
                 return error_response(str(exc), status_code=400, code="BAD_REQUEST")
-            include_stale = bool(body.get("include_stale", False))
-            safe_only = bool(body.get("safe_only", False))
 
-            if finding_id:
+            if finding_id and not safe_only:
                 # Apply single finding remediation
                 record, verification = project.apply_remediations(finding_id=finding_id)
             else:
                 # Apply plan (Fix All or selected IDs)
                 plan = project.evaluate_remediations(scope=scope, include_stale_suppressions=include_stale)
-                if safe_only and selected_ids is None:
-                    selected_ids = [p.proposal_id for p in plan.safe_eligible_proposals]
+                if safe_only:
+                    # Validate and apply the same plan, even for a single finding.
+                    safe_ids = [
+                        p.proposal_id for p in plan.safe_eligible_proposals
+                        if finding_id is None or p.finding_id == finding_id
+                    ]
+                    if selected_ids is None:
+                        selected_ids = safe_ids
+                    if (finding_id and not safe_ids) or not set(selected_ids).issubset(safe_ids):
+                        return error_response(
+                            "'safe_only' requires eligible safe proposals.",
+                            status_code=400,
+                            code="BAD_REQUEST",
+                        )
                 record, verification = project.apply_remediations(plan=plan, proposal_ids=selected_ids)
 
             return json_response({

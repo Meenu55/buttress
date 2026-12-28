@@ -6,10 +6,13 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from buttress.api.project import Project
+from buttress.server.api.handlers import register_api_routes
+from buttress.server.router import Request, Router
 from buttress.server.security import is_loopback_host, validate_origin
 from buttress.server.server import ButtressServer
 
@@ -565,6 +568,77 @@ const renderInspector = new Function(
             assert "declared_dependencies" in data
             assert "used_external_modules" in data
             assert "status" in data
+
+    @pytest.mark.parametrize("flag", ["safe_only", "include_stale", "apply_baseline"])
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}])
+    def test_post_rejects_non_boolean_flags(self, flag: str, value: object) -> None:
+        project = Mock(spec=Project)
+        router = Router()
+        register_api_routes(router, project)
+        path = "/api/v1/check" if flag == "apply_baseline" else "/api/v1/remediations/apply"
+        response = router.dispatch(Request("POST", path, {}, {}, json.dumps({flag: value}).encode()))
+
+        assert response is not None and response.status_code == 400
+        error = json.loads(response.body)["error"]
+        assert error["code"] == "BAD_REQUEST"
+        assert flag in error["message"]
+        project.check.assert_not_called()
+        project.evaluate_remediations.assert_not_called()
+        project.apply_remediations.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_ids"),
+        [
+            ({"safe_only": True, "selected_proposal_ids": ["unsafe"]}, None),
+            ({"safe_only": True, "selected_proposal_ids": ["safe", "unsafe"]}, None),
+            ({"safe_only": True, "selected_proposal_ids": ["unknown"]}, None),
+            ({"safe_only": True, "finding_id": "f3"}, None),
+            ({"safe_only": True, "finding_id": "f1"}, ["safe"]),
+            ({"safe_only": True, "selected_proposal_ids": ["safe"]}, ["safe"]),
+            ({"safe_only": True, "include_stale": True}, ["safe", "other"]),
+            ({"safe_only": False, "selected_proposal_ids": ["unsafe"]}, ["unsafe"]),
+        ],
+    )
+    def test_remediation_safe_selection(
+        self, payload: dict[str, object], expected_ids: list[str] | None
+    ) -> None:
+        project = Mock(spec=Project)
+        plan = project.evaluate_remediations.return_value
+        plan.safe_eligible_proposals = [
+            Mock(proposal_id="safe", finding_id="f1"),
+            Mock(proposal_id="other", finding_id="f2"),
+        ]
+        project.apply_remediations.return_value = (Mock(), Mock())
+        for result in project.apply_remediations.return_value:
+            result.to_dict.return_value = {}
+        router = Router()
+        register_api_routes(router, project)
+        response = router.dispatch(
+            Request("POST", "/api/v1/remediations/apply", {}, {}, json.dumps(payload).encode())
+        )
+        assert response is not None
+        if expected_ids is None:
+            assert response.status_code == 400
+            assert json.loads(response.body)["error"]["code"] == "BAD_REQUEST"
+            project.apply_remediations.assert_not_called()
+        else:
+            assert response.status_code == 200
+            project.apply_remediations.assert_called_once_with(plan=plan, proposal_ids=expected_ids)
+            kwargs = project.evaluate_remediations.call_args.kwargs
+            assert kwargs["include_stale_suppressions"] is payload.get("include_stale", False)
+
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_check_accepts_boolean_baseline(self, flag: bool) -> None:
+        project = Mock(spec=Project)
+        project.check.return_value = ([], [], {})
+        project.baseline = None
+        project.config = Mock(treat_warnings_as_errors=False)
+        router = Router()
+        register_api_routes(router, project)
+        body = json.dumps({"apply_baseline": flag}).encode()
+        response = router.dispatch(Request("POST", "/api/v1/check", {}, {}, body))
+        assert response is not None and response.status_code == 200
+        assert json.loads(response.body)["baseline_applied"] is flag
 
     def test_api_rejects_invalid_contract_and_remediation_apply_inputs(self, tmp_path: Path) -> None:
         from buttress.api.project import Project
