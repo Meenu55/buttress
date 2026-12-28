@@ -178,6 +178,39 @@ def test_transformer_removes_ignore_comment():
     assert "import math" in modified
 
 
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        ('msg = "a # buttress: ignore # b"\n', 1),
+        ('msg = """first\n# buttress: ignore[r]\nlast"""\n', 2),
+        ('msg = "# buttress: ignore"  # ordinary comment\n', 1),
+        ("import a  # buttress: ignore\nimport b\n", 2),
+        ("import a  # buttress: ignored\n", 1),
+        ('msg = """unfinished\n# buttress: ignore\n', 2),
+    ],
+)
+def test_remove_ignore_comment_preserves_non_directives(source, line):
+    assert SourceCodeTransformer.remove_ignore_comment(Path("test.py"), source, line) == (source, [])
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import bad  # buttress: ignore[r] because issue #123\n", "import bad\n"),
+        ('msg = "é # buttress: ignore"  # buttress: ignore\n', 'msg = "é # buttress: ignore"\n'),
+        ("import a  # buttress: ignore[r] see #123  # noqa: F401\r\n", "import a  # noqa: F401\r\n"),
+        ("import a  # noqa  # buttress: ignore[r] see #123\n", "import a  # noqa\n"),
+        ("# buttress: ignore[r] see #123\nimport a\n", "import a\n"),
+        ("import a  # buttress: ignore # type: ignore", "import a  # type: ignore"),
+    ],
+)
+def test_remove_ignore_comment_edits_only_the_directive(source, expected):
+    modified, edits = SourceCodeTransformer.remove_ignore_comment(Path("test.py"), source, 1)
+    assert modified == expected
+    assert len(edits) == 1
+    assert SourceCodeTransformer.apply_edits(source, edits) == expected
+
+
 def test_transformer_rejects_syntax_errors():
     source = "def foo():\n    return 1\n"
     # An edit that creates broken syntax

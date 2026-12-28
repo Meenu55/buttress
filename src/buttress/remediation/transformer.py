@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import io
 import re
 import textwrap
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Sequence
@@ -1273,15 +1275,32 @@ class SourceCodeTransformer:
             )
 
         line_text = lines[target_line - 1]
-        pattern = r"\s*#\s*buttress:\s*ignore(?:\[[^\]]*\])?"
-        match = re.search(pattern, line_text)
+        # Tokenize from the start so multiline strings retain their context.
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(source).readline):
+                if token.start[0] > target_line:
+                    return source, []
+                if token.start[0] == target_line and token.type == tokenize.COMMENT:
+                    break
+            else:
+                return source, []
+        except (tokenize.TokenError, IndentationError):
+            return source, []
+
+        match = re.search(r"#\s*buttress:\s*ignore\b(?:\[[^\]]*\])?", token.string)
         if not match:
             return source, []
 
-        start_col = match.start()
+        # Keep subsequent tool directives, but consume issue references such as #123.
+        suffix = re.search(
+            r"(?<!\S)#\s*(?:noqa\b|nosec\b|[a-z][\w-]*\s*:)",
+            token.string[match.end():],
+            re.IGNORECASE,
+        )
+        directive_col = token.start[1] + match.start()
+        start_col = len(line_text[:directive_col].rstrip())
 
-        # If the comment is the only thing on the line, delete the line
-        if line_text[:start_col].strip() == "":
+        if start_col == 0 and suffix is None:
             edit = FileEdit(
                 file_path=file_path,
                 start_line=target_line,
@@ -1292,16 +1311,14 @@ class SourceCodeTransformer:
                 original_text=line_text,
             )
         else:
-            # Inline comment at the end of code:
-            # Check if there is another comment directive (such as noqa) after this comment
-            rest = line_text[match.end():]
-            next_hash = rest.find("#")
-            if next_hash != -1:
-                end_col = match.end() + next_hash
-                replacement = "  "
-            else:
-                end_col = len(line_text)
-                replacement = ""
+            end_col = len(line_text)
+            replacement = ""
+            if suffix is not None:
+                end_col = token.start[1] + match.end() + suffix.start()
+                if start_col == 0:
+                    start_col = directive_col  # Keep indentation on a comment-only line.
+                else:
+                    replacement = "  "
 
             edit = FileEdit(
                 file_path=file_path,
